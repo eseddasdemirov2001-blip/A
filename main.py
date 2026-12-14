@@ -20,7 +20,7 @@ PAIRS = [
     ("ETH/USD", "ETH/USD"),
 ]
 
-TIMES = ["1m", "5m", "15m", "30m"]
+TIMES = ["1min", "5min", "15min", "30min"]
 
 def get_rsi(prices, period=14):
     gains, losses = [], []
@@ -65,25 +65,25 @@ def get_signal(pair, interval):
     else: short_score += 1
 
     if long_score > short_score:
-        direction = "YUXARI ⬆️ CALL"
+        direction = "YUXARI CALL"
         score = long_score
     else:
-        direction = "ASAGI ⬇️ PUT"
+        direction = "ASAGI PUT"
         score = short_score
 
-    if score >= 4: guc = "YUKSEK 🔥"
-    elif score == 3: guc = "ORTA ⚠️"
-    else: guc = "ZEIF ❌"
+    if score >= 4: guc = "YUKSEK"
+    elif score == 3: guc = "ORTA"
+    else: guc = "ZEIF"
 
-    expiry = interval.replace("m", " deqiqe")
+    expiry = interval.replace("min", " deqiqe")
     text = (
-        f"📊 *Pocket Option Siqnali*\n\n"
+        f"📊 Pocket Option Siqnali\n\n"
         f"PAIR: {pair}\n"
         f"TIME: {interval}\n"
         f"PRICE: {price}\n"
         f"RSI: {rsi:.2f}\n"
         f"EMA21: {ema21:.2f}\n\n"
-        f"YON: *{direction}*\n"
+        f"YON: {direction}\n"
         f"GIRIS: Novbeti sam\n"
         f"EXPIRY: {expiry}\n"
         f"GUC: {guc}\n"
@@ -124,7 +124,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if err:
             await query.edit_message_text(f"Xeta: {err}")
         else:
-            await query.edit_message_text(text, parse_mode="Markdown")
+            await query.edit_message_text(text)
 
 def main():
     app = Application.builder().token(TELEGRAM_TOKEN).build()
