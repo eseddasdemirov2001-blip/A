@@ -1,6 +1,5 @@
 import os
 import requests
-import asyncio
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import Application, CommandHandler, CallbackQueryHandler, ContextTypes
 
@@ -41,12 +40,12 @@ def get_rsi(prices, period=14):
     return 100 - (100 / (1 + rs))
 
 def get_signal(pair, interval):
-    symbol = pair.replace("/", "")
-    url = f"https://api.twelvedata.com/time_series?symbol={symbol}&interval={interval}&outputsize=50&apikey={TWELVE_DATA_KEY}"
-    r = requests.get(url, timeout=15).json()
+    url = "https://api.twelvedata.com/time_series"
+    params = {"symbol": pair, "interval": interval, "outputsize": 50, "apikey": TWELVE_DATA_KEY}
+    r = requests.get(url, params=params, timeout=15).json()
     if "values" not in r:
-        return None, r.get("message", "API xətası")
-    
+        return None, r.get("message", "API xetasi")
+
     values = list(reversed(r["values"]))
     closes = [float(v["close"]) for v in values]
     price = closes[-1]
@@ -69,32 +68,32 @@ def get_signal(pair, interval):
         direction = "YUXARI ⬆️ CALL"
         score = long_score
     else:
-        direction = "AŞAĞI ⬇️ PUT"
+        direction = "ASAGI ⬇️ PUT"
         score = short_score
 
-    if score >= 4: guc = "YÜKSƏK 🔥"
+    if score >= 4: guc = "YUKSEK 🔥"
     elif score == 3: guc = "ORTA ⚠️"
-    else: guc = "ZƏİF ❌"
+    else: guc = "ZEIF ❌"
 
-    expiry = interval.replace("m", " dəqiqə")
+    expiry = interval.replace("m", " deqiqe")
     text = (
-        f"📊 *Pocket Option Siqnalı*\n\n"
+        f"📊 *Pocket Option Siqnali*\n\n"
         f"PAIR: {pair}\n"
         f"TIME: {interval}\n"
         f"PRICE: {price}\n"
         f"RSI: {rsi:.2f}\n"
         f"EMA21: {ema21:.2f}\n\n"
-        f"YÖN: *{direction}*\n"
-        f"GİRİŞ: Növbəti şam\n"
+        f"YON: *{direction}*\n"
+        f"GIRIS: Novbeti sam\n"
         f"EXPIRY: {expiry}\n"
-        f"GÜC: {guc}\n"
+        f"GUC: {guc}\n"
         f"SCORE: {score}/5\n\n"
-        f"⚠️ OTC-də oynama, ancaq real cütlükdə!"
+        f"OTC-de oynama, ancaq real cutlukde!"
     )
     return text, None
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("Salam qaqa! 👋 Siqnal üçün /signal yaz.")
+    await update.message.reply_text("Salam qaqa! Siqnal ucun /signal yaz.")
 
 async def signal_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     keyboard = []
@@ -104,7 +103,7 @@ async def signal_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if len(row) == 2:
             keyboard.append(row); row = []
     if row: keyboard.append(row)
-    await update.message.reply_text("Hansı cütü istəyirsən? 👇", reply_markup=InlineKeyboardMarkup(keyboard))
+    await update.message.reply_text("Hansi cutu isteyirsen? 👇", reply_markup=InlineKeyboardMarkup(keyboard))
 
 async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
@@ -115,15 +114,15 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         pair = data.split(":")[1]
         context.user_data["pair"] = pair
         keyboard = [[InlineKeyboardButton(t, callback_data=f"time:{t}") for t in TIMES]]
-        await query.edit_message_text(f"Cüt: {pair}\nHansı vaxtı istəyirsən? 👇", reply_markup=InlineKeyboardMarkup(keyboard))
+        await query.edit_message_text(f"Cut: {pair}\nHansi vaxti isteyirsen? 👇", reply_markup=InlineKeyboardMarkup(keyboard))
 
     elif data.startswith("time:"):
         interval = data.split(":")[1]
         pair = context.user_data.get("pair", "EUR/USD")
-        await query.edit_message_text(f"⏳ {pair} - {interval} üçün analiz edilir...")
+        await query.edit_message_text(f"⏳ {pair} - {interval} ucun analiz edilir...")
         text, err = get_signal(pair, interval)
         if err:
-            await query.edit_message_text(f"Xəta: {err}")
+            await query.edit_message_text(f"Xeta: {err}")
         else:
             await query.edit_message_text(text, parse_mode="Markdown")
 
