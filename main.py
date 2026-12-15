@@ -53,7 +53,7 @@ def get_settings(user_id):
         }
     return user_settings[user_id]
 # =========================================================
-# MENUS
+# MAIN MENU
 # =========================================================
 def main_menu():
     return InlineKeyboardMarkup([
@@ -82,6 +82,37 @@ def main_menu():
             )
         ],
     ])
+# =========================================================
+# AFTER SIGNAL MENU
+# =========================================================
+def after_signal_menu():
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton(
+                "🔄 YENİ SİQNAL",
+                callback_data="new_signal"
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                "📊 AKTİVİ DƏYİŞ",
+                callback_data="asset_menu"
+            ),
+            InlineKeyboardButton(
+                "⏱ MÜDDƏTİ DƏYİŞ",
+                callback_data="time_menu"
+            ),
+        ],
+        [
+            InlineKeyboardButton(
+                "🔎 EYNİ SEÇİMLƏ ANALİZ",
+                callback_data="signal"
+            )
+        ],
+    ])
+# =========================================================
+# ASSET MENU
+# =========================================================
 def asset_menu():
     buttons = []
     row = []
@@ -99,11 +130,14 @@ def asset_menu():
         buttons.append(row)
     buttons.append([
         InlineKeyboardButton(
-            "⬅️ Geri",
+            "⬅️ ƏSAS MENYU",
             callback_data="back"
         )
     ])
     return InlineKeyboardMarkup(buttons)
+# =========================================================
+# TIME MENU
+# =========================================================
 def time_menu():
     return InlineKeyboardMarkup([
         [
@@ -128,13 +162,13 @@ def time_menu():
         ],
         [
             InlineKeyboardButton(
-                "⬅️ Geri",
+                "⬅️ ƏSAS MENYU",
                 callback_data="back"
             )
-        ]
+        ],
     ])
 # =========================================================
-# GET MARKET DATA
+# MARKET DATA
 # =========================================================
 def get_data(asset, timeframe):
     url = "https://api.twelvedata.com/time_series"
@@ -152,7 +186,7 @@ def get_data(asset, timeframe):
         )
         data = response.json()
     except Exception as e:
-        return None, str(e)
+        return None, f"API xətası: {e}"
     if "values" not in data:
         return None, data.get(
             "message",
@@ -185,13 +219,13 @@ def get_data(asset, timeframe):
     if len(df) < 30:
         return None, (
             "Analiz üçün kifayət qədər "
-            "məlumat yoxdur."
+            "şam məlumatı yoxdur."
         )
     return df, None
 # =========================================================
 # INDICATORS
 # =========================================================
-def indicators(df):
+def calculate_indicators(df):
     df = df.copy()
     # EMA
     df["EMA9"] = df["close"].ewm(
@@ -202,12 +236,16 @@ def indicators(df):
         span=21,
         adjust=False
     ).mean()
+    df["EMA50"] = df["close"].ewm(
+        span=50,
+        adjust=False
+    ).mean()
     # RSI
-    change = df["close"].diff()
-    gain = change.clip(
+    delta = df["close"].diff()
+    gain = delta.clip(
         lower=0
     )
-    loss = -change.clip(
+    loss = -delta.clip(
         upper=0
     )
     avg_gain = gain.rolling(
@@ -248,36 +286,40 @@ def analyze(asset, timeframe):
     )
     if df is None:
         return None, error
-    df = indicators(df)
+    df = calculate_indicators(df)
     last = df.iloc[-1]
     previous = df.iloc[-2]
     call = 0
     put = 0
-    # -----------------------------------------------------
-    # EMA
-    # -----------------------------------------------------
-    if last["EMA9"] > last["EMA21"]:
-        call += 25
+    # EMA trend
+    if (
+        last["EMA9"] >
+        last["EMA21"] >
+        last["EMA50"]
+    ):
+        call += 30
+    elif (
+        last["EMA9"] <
+        last["EMA21"] <
+        last["EMA50"]
+    ):
+        put += 30
+    elif last["EMA9"] > last["EMA21"]:
+        call += 15
     elif last["EMA9"] < last["EMA21"]:
-        put += 25
-    # -----------------------------------------------------
-    # PRICE
-    # -----------------------------------------------------
+        put += 15
+    # Price vs EMA21
     if last["close"] > last["EMA21"]:
         call += 15
     elif last["close"] < last["EMA21"]:
         put += 15
-    # -----------------------------------------------------
     # RSI
-    # -----------------------------------------------------
     rsi = float(last["RSI"])
-    if 52 <= rsi <= 68:
+    if 50 < rsi < 70:
         call += 20
-    elif 32 <= rsi <= 48:
+    elif 30 < rsi < 50:
         put += 20
-    # -----------------------------------------------------
     # MACD
-    # -----------------------------------------------------
     if (
         last["MACD"] >
         last["MACD_SIGNAL"]
@@ -288,29 +330,36 @@ def analyze(asset, timeframe):
         last["MACD_SIGNAL"]
     ):
         put += 20
-    # -----------------------------------------------------
-    # LAST CANDLE
-    # -----------------------------------------------------
+    # MACD momentum
+    if (
+        last["MACD"] >
+        previous["MACD"]
+    ):
+        call += 10
+    elif (
+        last["MACD"] <
+        previous["MACD"]
+    ):
+        put += 10
+    # Last candle
     if last["close"] > last["open"]:
-        call += 20
+        call += 10
     elif last["close"] < last["open"]:
-        put += 20
-    # -----------------------------------------------------
-    # SIGNAL
-    # -----------------------------------------------------
+        put += 10
+    # Signal
     difference = abs(
         call - put
     )
     if (
         call >= 60
         and call > put
-        and difference >= 20
+        and difference >= 15
     ):
         signal = "CALL"
     elif (
         put >= 60
         and put > call
-        and difference >= 20
+        and difference >= 15
     ):
         signal = "PUT"
     else:
@@ -319,13 +368,11 @@ def analyze(asset, timeframe):
         "signal": signal,
         "call": call,
         "put": put,
-        "price": float(
-            last["close"]
-        ),
+        "price": float(last["close"]),
         "rsi": rsi,
     }, None
 # =========================================================
-# CREATE SIMPLE PNG
+# CREATE PNG
 # =========================================================
 def create_signal_png(
     asset,
@@ -338,16 +385,14 @@ def create_signal_png(
     fig, ax = plt.subplots(
         figsize=(8, 8)
     )
-    # Arxa fon
-    ax.set_facecolor(
-        "#101820"
-    )
     fig.patch.set_facecolor(
         "#101820"
     )
-    # Oxları və çərçivəni gizlət
+    ax.set_facecolor(
+        "#101820"
+    )
     ax.axis("off")
-    # Başlıq
+    # Title
     ax.text(
         0.5,
         0.90,
@@ -365,7 +410,7 @@ def create_signal_png(
         asset,
         ha="center",
         va="center",
-        fontsize=23,
+        fontsize=22,
         fontweight="bold",
         color="white",
         transform=ax.transAxes,
@@ -373,140 +418,131 @@ def create_signal_png(
     ax.text(
         0.5,
         0.75,
-        TIMEFRAMES.get(
-            timeframe,
-            timeframe
-        ),
+        TIMEFRAMES[timeframe],
         ha="center",
         va="center",
-        fontsize=18,
+        fontsize=17,
         color="white",
         transform=ax.transAxes,
     )
-    # =====================================================
     # CALL
-    # =====================================================
     if signal == "CALL":
         ax.text(
             0.5,
             0.53,
-            "⬆",
+            "↑",
             ha="center",
             va="center",
-            fontsize=120,
-            color="#00e676",
+            fontsize=150,
             fontweight="bold",
+            color="#00e676",
             transform=ax.transAxes,
         )
         ax.text(
             0.5,
-            0.32,
+            0.30,
             "CALL",
             ha="center",
             va="center",
-            fontsize=42,
-            color="#00e676",
+            fontsize=45,
             fontweight="bold",
+            color="#00e676",
             transform=ax.transAxes,
         )
         ax.text(
             0.5,
-            0.23,
+            0.22,
             "YUXARI",
             ha="center",
             va="center",
-            fontsize=22,
+            fontsize=20,
             color="white",
             transform=ax.transAxes,
         )
-    # =====================================================
     # PUT
-    # =====================================================
     elif signal == "PUT":
         ax.text(
             0.5,
             0.53,
-            "⬇",
+            "↓",
             ha="center",
             va="center",
-            fontsize=120,
-            color="#ff1744",
+            fontsize=150,
             fontweight="bold",
+            color="#ff1744",
             transform=ax.transAxes,
         )
         ax.text(
             0.5,
-            0.32,
+            0.30,
             "PUT",
             ha="center",
             va="center",
-            fontsize=42,
-            color="#ff1744",
+            fontsize=45,
             fontweight="bold",
+            color="#ff1744",
             transform=ax.transAxes,
         )
         ax.text(
             0.5,
-            0.23,
+            0.22,
             "AŞAĞI",
             ha="center",
             va="center",
-            fontsize=22,
+            fontsize=20,
             color="white",
             transform=ax.transAxes,
         )
-    # =====================================================
     # WAIT
-    # =====================================================
     else:
         ax.text(
             0.5,
             0.53,
-            "⏸",
+            "—",
             ha="center",
             va="center",
-            fontsize=100,
-            color="#ffd600",
+            fontsize=130,
             fontweight="bold",
+            color="#ffd600",
             transform=ax.transAxes,
         )
         ax.text(
             0.5,
-            0.32,
+            0.30,
             "WAIT",
             ha="center",
             va="center",
-            fontsize=42,
-            color="#ffd600",
+            fontsize=45,
             fontweight="bold",
+            color="#ffd600",
             transform=ax.transAxes,
         )
         ax.text(
             0.5,
-            0.23,
+            0.22,
             "GÖZLƏ",
             ha="center",
             va="center",
-            fontsize=22,
+            fontsize=20,
             color="white",
             transform=ax.transAxes,
         )
-    # Qiymət
+    # Price
     ax.text(
         0.5,
         0.12,
-        f"Price: {price}",
+        f"PRICE: {price}",
         ha="center",
         va="center",
         fontsize=15,
         color="white",
         transform=ax.transAxes,
     )
-    # Score
+    # Scores
     ax.text(
         0.5,
         0.06,
-        f"CALL {call_score}   |   PUT {put_score}",
+        f"CALL {call_score}  |  PUT {put_score}",
         ha="center",
         va="center",
         fontsize=14,
@@ -525,7 +561,7 @@ def create_signal_png(
     buffer.seek(0)
     return buffer
 # =========================================================
-# START
+# /START
 # =========================================================
 async def start(
     update: Update,
@@ -536,12 +572,12 @@ async def start(
     )
     await update.message.reply_text(
         "🤖 POCKET OPTION SIGNAL BOT\n\n"
-        "Əvvəl aktiv seç, sonra müddət seç.\n"
-        "Daha sonra SİQNAL AL düyməsinə bas.",
+        "Aktiv və müddəti seç.\n"
+        "Sonra SİQNAL AL düyməsinə bas.",
         reply_markup=main_menu()
     )
 # =========================================================
-# CALLBACK
+# CALLBACK HANDLER
 # =========================================================
 async def callback(
     update: Update,
@@ -554,27 +590,21 @@ async def callback(
         user_id
     )
     data = query.data
-    # -----------------------------------------------------
-    # ASSET MENU
-    # -----------------------------------------------------
+    # Asset menu
     if data == "asset_menu":
         await query.edit_message_text(
             "📊 AKTİV SEÇ:",
             reply_markup=asset_menu()
         )
         return
-    # -----------------------------------------------------
-    # TIME MENU
-    # -----------------------------------------------------
+    # Time menu
     if data == "time_menu":
         await query.edit_message_text(
             "⏱ MÜDDƏT SEÇ:",
             reply_markup=time_menu()
         )
         return
-    # -----------------------------------------------------
-    # ASSET
-    # -----------------------------------------------------
+    # Asset selected
     if data.startswith("asset:"):
         asset = data.split(
             ":",
@@ -582,15 +612,13 @@ async def callback(
         )[1]
         settings["asset"] = asset
         await query.edit_message_text(
-            f"✅ Aktiv seçildi:\n\n"
+            f"✅ AKTİV SEÇİLDİ\n\n"
             f"📊 {asset}\n\n"
             f"İndi müddəti seç.",
             reply_markup=time_menu()
         )
         return
-    # -----------------------------------------------------
-    # TIME
-    # -----------------------------------------------------
+    # Time selected
     if data.startswith("time:"):
         timeframe = data.split(
             ":",
@@ -602,17 +630,14 @@ async def callback(
             or "Seçilməyib"
         )
         await query.edit_message_text(
-            f"✅ Seçim hazırdır.\n\n"
-            f"📊 Aktiv: {asset}\n"
-            f"⏱ Müddət: "
-            f"{TIMEFRAMES[timeframe]}\n\n"
+            f"✅ SEÇİM HAZIRDIR\n\n"
+            f"📊 {asset}\n"
+            f"⏱ {TIMEFRAMES[timeframe]}\n\n"
             f"İndi SİQNAL AL düyməsinə bas.",
             reply_markup=main_menu()
         )
         return
-    # -----------------------------------------------------
-    # STATUS
-    # -----------------------------------------------------
+    # Status
     if data == "status":
         asset = (
             settings["asset"]
@@ -634,9 +659,7 @@ async def callback(
             reply_markup=main_menu()
         )
         return
-    # -----------------------------------------------------
-    # BACK
-    # -----------------------------------------------------
+    # Back
     if data == "back":
         await query.edit_message_text(
             "🤖 POCKET OPTION SIGNAL BOT\n\n"
@@ -644,21 +667,29 @@ async def callback(
             reply_markup=main_menu()
         )
         return
-    # -----------------------------------------------------
-    # SIGNAL
-    # -----------------------------------------------------
+    # New signal
+    if data == "new_signal":
+        await query.edit_message_text(
+            "🔄 YENİ SİQNAL\n\n"
+            "Aktivi və müddəti dəyişə bilərsən.\n"
+            "Dəyişmək istəmirsənsə, "
+            "EYNİ SEÇİMLƏ ANALİZ düyməsinə bas.",
+            reply_markup=after_signal_menu()
+        )
+        return
+    # Signal
     if data == "signal":
         asset = settings["asset"]
         timeframe = settings["timeframe"]
         if not asset:
             await query.edit_message_text(
-                "❌ Əvvəlcə AKTİV SEÇ.",
+                "❌ Əvvəlcə aktiv seç.",
                 reply_markup=main_menu()
             )
             return
         if not timeframe:
             await query.edit_message_text(
-                "❌ Əvvəlcə MÜDDƏT SEÇ.",
+                "❌ Əvvəlcə müddət seç.",
                 reply_markup=main_menu()
             )
             return
@@ -673,13 +704,12 @@ async def callback(
         )
         if result is None:
             await query.message.reply_text(
-                "❌ Məlumat alınmadı.\n\n"
+                "❌ SİQNAL ALINMADI\n\n"
                 f"Səbəb:\n{error}",
                 reply_markup=main_menu()
             )
             return
         signal = result["signal"]
-        # PNG yarat
         png = create_signal_png(
             asset,
             timeframe,
@@ -688,7 +718,6 @@ async def callback(
             result["put"],
             result["price"]
         )
-        # Telegrama göndər
         await query.message.reply_photo(
             photo=InputFile(
                 png,
@@ -698,12 +727,12 @@ async def callback(
                 f"📊 {asset}\n"
                 f"⏱ {TIMEFRAMES[timeframe]}\n\n"
                 f"📢 SİQNAL: {signal}\n\n"
-                f"CALL score: {result['call']}\n"
-                f"PUT score: {result['put']}\n\n"
-                "⚠️ Texniki siqnaldır, "
+                f"🟢 CALL: {result['call']}\n"
+                f"🔴 PUT: {result['put']}\n\n"
+                "⚠️ Texniki analizdir; "
                 "qazanc zəmanəti yoxdur."
             ),
-            reply_markup=main_menu()
+            reply_markup=after_signal_menu()
         )
         return
 # =========================================================
@@ -771,7 +800,7 @@ def main():
         )
     )
     print(
-        "POCKET OPTION PNG SIGNAL BOT STARTED"
+        "POCKET OPTION SIGNAL BOT STARTED"
     )
     app.run_polling()
 if __name__ == "__main__":
