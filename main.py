@@ -1,34 +1,111 @@
 import os
 import io
-import html
 import requests
 import pandas as pd
-import numpy as np
-from telegram import Update, InputFile
-from telegram.ext import Application, CommandHandler, ContextTypes
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import matplotlib.dates as mdates
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, InputFile
+from telegram.ext import (
+    Application,
+    CommandHandler,
+    CallbackQueryHandler,
+    ContextTypes,
+)
 # =========================================================
-# AYARLAR
+# SETTINGS
 # =========================================================
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "")
 TWELVE_DATA_KEY = os.getenv("TWELVE_DATA_KEY", "")
-ALLOWED_TIMEFRAMES = {
+# Hər istifadəçinin seçimi burada saxlanılır
+user_settings = {}
+TIMEFRAMES = {
     "1min": "1 dəqiqə",
     "5min": "5 dəqiqə",
     "15min": "15 dəqiqə",
     "30min": "30 dəqiqə",
-    "1h": "1 saat",
 }
-# Daha yüksək timeframe təsdiqi
-CONFIRM_TF = {
+# Daha yüksək timeframe ilə təsdiq
+CONFIRMATION_TF = {
     "1min": "5min",
     "5min": "15min",
     "15min": "30min",
     "30min": "1h",
-    "1h": "1h",
 }
-user_settings = {}
+# Pocket Option-da istifadə edə biləcəyin əsas aktivlər
+ASSETS = {
+    "XAU/USD": "🥇 XAU/USD",
+    "EUR/USD": "🇪🇺 EUR/USD",
+    "GBP/USD": "🇬🇧 GBP/USD",
+    "USD/JPY": "🇯🇵 USD/JPY",
+    "AUD/USD": "🇦🇺 AUD/USD",
+    "USD/CAD": "🇨🇦 USD/CAD",
+    "BTC/USD": "₿ BTC/USD",
+    "ETH/USD": "Ξ ETH/USD",
+}
 # =========================================================
-# DATA
+# USER SETTINGS
+# =========================================================
+def get_user_settings(user_id):
+    if user_id not in user_settings:
+        user_settings[user_id] = {
+            "symbol": None,
+            "interval": None,
+        }
+    return user_settings[user_id]
+# =========================================================
+# TELEGRAM MENUS
+# =========================================================
+def main_menu():
+    keyboard = [
+        [
+            InlineKeyboardButton("📊 Aktiv seç", callback_data="choose_asset"),
+            InlineKeyboardButton("⏱ Müddət seç", callback_data="choose_tf"),
+        ],
+        [
+            InlineKeyboardButton("🔎 ANALİZ ET", callback_data="analyze"),
+        ],
+        [
+            InlineKeyboardButton("⚙️ Seçimim", callback_data="status"),
+        ],
+    ]
+    return InlineKeyboardMarkup(keyboard)
+def asset_menu():
+    buttons = []
+    row = []
+    for symbol, name in ASSETS.items():
+        row.append(
+            InlineKeyboardButton(
+                name,
+                callback_data=f"asset:{symbol}"
+            )
+        )
+        if len(row) == 2:
+            buttons.append(row)
+            row = []
+    if row:
+        buttons.append(row)
+    buttons.append([
+        InlineKeyboardButton("⬅️ Geri", callback_data="back")
+    ])
+    return InlineKeyboardMarkup(buttons)
+def timeframe_menu():
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton("1 dəqiqə", callback_data="tf:1min"),
+            InlineKeyboardButton("5 dəqiqə", callback_data="tf:5min"),
+        ],
+        [
+            InlineKeyboardButton("15 dəqiqə", callback_data="tf:15min"),
+            InlineKeyboardButton("30 dəqiqə", callback_data="tf:30min"),
+        ],
+        [
+            InlineKeyboardButton("⬅️ Geri", callback_data="back"),
+        ],
+    ])
+# =========================================================
+# TWELVE DATA
 # =========================================================
 def get_data(symbol, interval, outputsize=150):
     url = "https://api.twelvedata.com/time_series"
@@ -37,6 +114,7 @@ def get_data(symbol, interval, outputsize=150):
         "interval": interval,
         "outputsize": outputsize,
         "apikey": TWELVE_DATA_KEY,
+        "format": "JSON",
     }
     try:
         response = requests.get(
@@ -46,29 +124,49 @@ def get_data(symbol, interval, outputsize=150):
         )
         data = response.json()
     except Exception as e:
-        return None, f"Məlumat alınmadı: {e}"
+        return None, f"API xətası: {e}"
     if "values" not in data:
-        return None, data.get(
+        message = data.get(
             "message",
-            "Aktiv tapılmadı və ya API limiti bitib."
+            "Qiymət məlumatı alınmadı."
         )
+        return None, message
     df = pd.DataFrame(data["values"])
     if len(df) < 60:
-        return None, "Analiz üçün kifayət qədər məlumat yoxdur."
-    df = df.iloc[::-1].reset_index(drop=True)
-    for col in ["open", "high", "low", "close"]:
-        df[col] = pd.to_numeric(
-            df[col],
+        return None, "Analiz üçün kifayət qədər şam yoxdur."
+    # Tarix
+    if "datetime" in df.columns:
+        df["datetime"] = pd.to_datetime(
+            df["datetime"],
+            errors="coerce"
+        )
+    # Rəqəmlər
+    for column in [
+        "open",
+        "high",
+        "low",
+        "close",
+    ]:
+        df[column] = pd.to_numeric(
+            df[column],
             errors="coerce"
         )
     df = df.dropna(
-        subset=["open", "high", "low", "close"]
+        subset=[
+            "open",
+            "high",
+            "low",
+            "close",
+        ]
     )
+    # Köhnədən yeniyə
+    df = df.iloc[::-1].reset_index(drop=True)
     return df, None
 # =========================================================
 # INDICATORS
 # =========================================================
-def indicators(df):
+def calculate_indicators(df):
+    df = df.copy()
     # EMA
     df["EMA9"] = df["close"].ewm(
         span=9,
@@ -82,21 +180,15 @@ def indicators(df):
         span=50,
         adjust=False
     ).mean()
-    # RSI 14
+    # RSI
     delta = df["close"].diff()
     gain = delta.clip(lower=0)
     loss = -delta.clip(upper=0)
-    avg_gain = gain.ewm(
-        alpha=1 / 14,
-        adjust=False
-    ).mean()
-    avg_loss = loss.ewm(
-        alpha=1 / 14,
-        adjust=False
-    ).mean()
+    avg_gain = gain.rolling(14).mean()
+    avg_loss = loss.rolling(14).mean()
     rs = avg_gain / avg_loss.replace(
         0,
-        np.nan
+        pd.NA
     )
     df["RSI"] = 100 - (
         100 / (1 + rs)
@@ -120,119 +212,88 @@ def indicators(df):
         df["MACD_SIGNAL"]
     )
     # ATR
-    tr1 = df["high"] - df["low"]
-    tr2 = (
+    high_low = (
+        df["high"] -
+        df["low"]
+    )
+    high_close = (
         df["high"] -
         df["close"].shift()
     ).abs()
-    tr3 = (
+    low_close = (
         df["low"] -
         df["close"].shift()
     ).abs()
-    tr = pd.concat(
-        [tr1, tr2, tr3],
+    true_range = pd.concat(
+        [
+            high_low,
+            high_close,
+            low_close,
+        ],
         axis=1
     ).max(axis=1)
-    df["ATR"] = tr.rolling(14).mean()
+    df["ATR"] = true_range.rolling(
+        14
+    ).mean()
     # Support / Resistance
     df["SUPPORT"] = df["low"].rolling(
-        20
+        30
     ).min()
     df["RESISTANCE"] = df["high"].rolling(
-        20
+        30
     ).max()
     return df
 # =========================================================
-# YUXARI TIMEFRAME TƏSDİQİ
-# =========================================================
-def higher_confirmation(symbol, interval):
-    df, error = get_data(
-        symbol,
-        interval,
-        100
-    )
-    if df is None:
-        return "NEUTRAL"
-    df = indicators(df)
-    last = df.iloc[-1]
-    bullish = 0
-    bearish = 0
-    if last["EMA9"] > last["EMA21"]:
-        bullish += 1
-    if last["EMA21"] > last["EMA50"]:
-        bullish += 1
-    if last["close"] > last["EMA21"]:
-        bullish += 1
-    if last["MACD"] > last["MACD_SIGNAL"]:
-        bullish += 1
-    if last["EMA9"] < last["EMA21"]:
-        bearish += 1
-    if last["EMA21"] < last["EMA50"]:
-        bearish += 1
-    if last["close"] < last["EMA21"]:
-        bearish += 1
-    if last["MACD"] < last["MACD_SIGNAL"]:
-        bearish += 1
-    if bullish >= 3 and bullish > bearish:
-        return "BULLISH"
-    if bearish >= 3 and bearish > bullish:
-        return "BEARISH"
-    return "NEUTRAL"
-# =========================================================
-# ANALİZ
+# ANALYSIS
 # =========================================================
 def analyze(symbol, interval):
     df, error = get_data(
         symbol,
-        interval
+        interval,
+        150
     )
     if df is None:
         return None, error
-    df = indicators(df)
+    df = calculate_indicators(df)
     last = df.iloc[-1]
-    prev = df.iloc[-2]
+    previous = df.iloc[-2]
     long_score = 0
     short_score = 0
     long_reasons = []
     short_reasons = []
     # -----------------------------------------------------
-    # EMA 9 / 21
+    # EMA TREND
     # -----------------------------------------------------
-    if last["EMA9"] > last["EMA21"]:
-        long_score += 15
+    if (
+        last["EMA9"] >
+        last["EMA21"] >
+        last["EMA50"]
+    ):
+        long_score += 25
         long_reasons.append(
-            "EMA9 > EMA21"
+            "EMA trend bullish"
         )
-    elif last["EMA9"] < last["EMA21"]:
-        short_score += 15
+    elif (
+        last["EMA9"] <
+        last["EMA21"] <
+        last["EMA50"]
+    ):
+        short_score += 25
         short_reasons.append(
-            "EMA9 < EMA21"
+            "EMA trend bearish"
         )
     # -----------------------------------------------------
-    # EMA 21 / 50
+    # PRICE / EMA50
     # -----------------------------------------------------
-    if last["EMA21"] > last["EMA50"]:
-        long_score += 15
-        long_reasons.append(
-            "EMA21 > EMA50"
-        )
-    elif last["EMA21"] < last["EMA50"]:
-        short_score += 15
-        short_reasons.append(
-            "EMA21 < EMA50"
-        )
-    # -----------------------------------------------------
-    # PRICE / EMA21
-    # -----------------------------------------------------
-    if last["close"] > last["EMA21"]:
+    if last["close"] > last["EMA50"]:
         long_score += 10
         long_reasons.append(
-            "Qiymət EMA21 üstündə"
+            "Qiymət EMA50 üstündə"
         )
-    elif last["close"] < last["EMA21"]:
+    elif last["close"] < last["EMA50"]:
         short_score += 10
         short_reasons.append(
-            "Qiymət EMA21 altında"
+            "Qiymət EMA50 altında"
         )
     # -----------------------------------------------------
     # RSI
@@ -241,12 +302,12 @@ def analyze(symbol, interval):
     if 52 <= rsi <= 68:
         long_score += 15
         long_reasons.append(
-            f"RSI bullish: {rsi:.1f}"
+            f"RSI bullish ({rsi:.1f})"
         )
     elif 32 <= rsi <= 48:
         short_score += 15
         short_reasons.append(
-            f"RSI bearish: {rsi:.1f}"
+            f"RSI bearish ({rsi:.1f})"
         )
     # -----------------------------------------------------
     # MACD
@@ -256,33 +317,37 @@ def analyze(symbol, interval):
         last["MACD_SIGNAL"]
         and
         last["MACD_HIST"] >
-        prev["MACD_HIST"]
+        previous["MACD_HIST"]
     ):
-        long_score += 15
+        long_score += 20
         long_reasons.append(
-            "MACD bullish momentum"
+            "MACD momentum bullish"
         )
     elif (
         last["MACD"] <
         last["MACD_SIGNAL"]
         and
         last["MACD_HIST"] <
-        prev["MACD_HIST"]
+        previous["MACD_HIST"]
     ):
-        short_score += 15
+        short_score += 20
         short_reasons.append(
-            "MACD bearish momentum"
+            "MACD momentum bearish"
         )
     # -----------------------------------------------------
-    # SON ŞAM
+    # CANDLE
     # -----------------------------------------------------
-    if last["close"] > last["open"]:
-        long_score += 5
+    candle_body = (
+        last["close"] -
+        last["open"]
+    )
+    if candle_body > 0:
+        long_score += 10
         long_reasons.append(
             "Son şam bullish"
         )
-    elif last["close"] < last["open"]:
-        short_score += 5
+    elif candle_body < 0:
+        short_score += 10
         short_reasons.append(
             "Son şam bearish"
         )
@@ -292,470 +357,470 @@ def analyze(symbol, interval):
     support = float(last["SUPPORT"])
     resistance = float(last["RESISTANCE"])
     price = float(last["close"])
-    distance_support = abs(
-        price - support
-    )
-    distance_resistance = abs(
-        resistance - price
-    )
-    atr = float(last["ATR"])
-    if atr > 0:
-        if (
-            price > support
-            and
-            distance_support > atr * 0.5
-        ):
-            long_score += 5
+    range_size = resistance - support
+    if range_size > 0:
+        position = (
+            price - support
+        ) / range_size
+        # Aşağı zonadan LONG üstünlüyü
+        if position < 0.35:
+            long_score += 10
             long_reasons.append(
-                "Support təsdiqi"
+                "Qiymət support zonasına yaxındır"
             )
-        if (
-            price < resistance
-            and
-            distance_resistance > atr * 0.5
-        ):
-            short_score += 5
+        # Yuxarı zonadan SHORT üstünlüyü
+        elif position > 0.65:
+            short_score += 10
             short_reasons.append(
-                "Resistance təsdiqi"
+                "Qiymət resistance zonasına yaxındır"
             )
     # -----------------------------------------------------
-    # YUXARI TIMEFRAME
+    # SIGNAL
     # -----------------------------------------------------
-    confirm_tf = CONFIRM_TF[interval]
-    confirmation = higher_confirmation(
-        symbol,
-        confirm_tf
-    )
-    if confirmation == "BULLISH":
-        long_score += 20
-        long_reasons.append(
-            f"{ALLOWED_TIMEFRAMES[confirm_tf]} trend bullish"
-        )
-    elif confirmation == "BEARISH":
-        short_score += 20
-        short_reasons.append(
-            f"{ALLOWED_TIMEFRAMES[confirm_tf]} trend bearish"
-        )
-    # -----------------------------------------------------
-    # FINAL FILTER
-    # -----------------------------------------------------
-    long_score = min(
-        max(long_score, 0),
-        100
-    )
-    short_score = min(
-        max(short_score, 0),
-        100
-    )
     difference = abs(
         long_score -
         short_score
     )
     if (
-        long_score >= 75
+        long_score >= 70
         and
         long_score > short_score
         and
         difference >= 20
     ):
-        signal = "LONG"
-        strength = "ÇOX GÜCLÜ"
+        signal = "🟢 CALL"
+        strength = "GÜCLÜ"
         reasons = long_reasons
     elif (
-        short_score >= 75
+        short_score >= 70
         and
         short_score > long_score
         and
         difference >= 20
     ):
-        signal = "SHORT"
-        strength = "ÇOX GÜCLÜ"
+        signal = "🔴 PUT"
+        strength = "GÜCLÜ"
         reasons = short_reasons
     else:
-        signal = "WAIT"
-        strength = "TƏSDİQ YOXDUR"
+        signal = "⚪ WAIT"
+        strength = "QARIŞIQ"
         reasons = []
     return {
+        "df": df,
         "signal": signal,
         "strength": strength,
-        "long": long_score,
-        "short": short_score,
+        "long_score": long_score,
+        "short_score": short_score,
+        "difference": difference,
         "price": price,
         "rsi": rsi,
-        "ema9": float(last["EMA9"]),
-        "ema21": float(last["EMA21"]),
-        "ema50": float(last["EMA50"]),
         "support": support,
         "resistance": resistance,
-        "confirmation": confirmation,
-        "confirm_tf": confirm_tf,
         "reasons": reasons,
-        "df": df.tail(35).copy()
     }, None
 # =========================================================
-# SVG QRAFİK
+# HIGHER TIMEFRAME CONFIRMATION
 # =========================================================
-def make_chart(result, symbol, interval):
-    df = result["df"].copy()
-    width = 900
-    height = 520
-    left = 60
-    right = 30
-    top = 80
-    bottom = 70
-    chart_w = width - left - right
-    chart_h = height - top - bottom
-    closes = df["close"].astype(float).tolist()
-    ema9 = df["EMA9"].astype(float).tolist()
-    ema21 = df["EMA21"].astype(float).tolist()
-    ema50 = df["EMA50"].astype(float).tolist()
-    all_values = (
-        closes +
-        ema9 +
-        ema21 +
-        ema50
+def confirmation_score(symbol, interval):
+    higher_tf = CONFIRMATION_TF.get(
+        interval
     )
-    minimum = min(all_values)
-    maximum = max(all_values)
-    margin = (
-        maximum - minimum
-    ) * 0.08
-    minimum -= margin
-    maximum += margin
-    def x(i):
-        if len(closes) <= 1:
-            return left
-        return (
-            left +
-            i * chart_w /
-            (len(closes) - 1)
+    if not higher_tf:
+        return 0, "Təsdiq yoxdur"
+    df, error = get_data(
+        symbol,
+        higher_tf,
+        100
+    )
+    if df is None:
+        return 0, "Yuxarı timeframe alınmadı"
+    df = calculate_indicators(df)
+    last = df.iloc[-1]
+    if (
+        last["EMA9"] >
+        last["EMA21"] >
+        last["EMA50"]
+    ):
+        return 1, "Yuxarı TF bullish"
+    if (
+        last["EMA9"] <
+        last["EMA21"] <
+        last["EMA50"]
+    ):
+        return -1, "Yuxarı TF bearish"
+    return 0, "Yuxarı TF qarışıq"
+# =========================================================
+# CHART
+# =========================================================
+def create_chart(result, symbol, interval):
+    df = result["df"].tail(60).copy()
+    fig, ax = plt.subplots(
+        figsize=(11, 6)
+    )
+    # Tarix varsa
+    if "datetime" in df.columns:
+        x = df["datetime"]
+        ax.plot(
+            x,
+            df["close"],
+            label="Price",
+            linewidth=2
         )
-    def y(value):
-        return (
-            top +
-            (
-                maximum - value
-            ) *
-            chart_h /
-            (
-                maximum -
-                minimum
+        ax.plot(
+            x,
+            df["EMA9"],
+            label="EMA 9",
+            linewidth=1.3
+        )
+        ax.plot(
+            x,
+            df["EMA21"],
+            label="EMA 21",
+            linewidth=1.3
+        )
+        ax.plot(
+            x,
+            df["EMA50"],
+            label="EMA 50",
+            linewidth=1.3
+        )
+        ax.xaxis.set_major_formatter(
+            mdates.DateFormatter("%H:%M")
+        )
+    else:
+        x = range(len(df))
+        ax.plot(
+            x,
+            df["close"],
+            label="Price",
+            linewidth=2
+        )
+        ax.plot(
+            x,
+            df["EMA9"],
+            label="EMA 9"
+        )
+        ax.plot(
+            x,
+            df["EMA21"],
+            label="EMA 21"
+        )
+        ax.plot(
+            x,
+            df["EMA50"],
+            label="EMA 50"
+        )
+    # Support
+    ax.axhline(
+        result["support"],
+        linestyle="--",
+        linewidth=1,
+        label="Support"
+    )
+    # Resistance
+    ax.axhline(
+        result["resistance"],
+        linestyle="--",
+        linewidth=1,
+        label="Resistance"
+    )
+    # Signal başlığı
+    title = (
+        f"Pocket Option Signal | "
+        f"{symbol} | {TIMEFRAMES.get(interval, interval)}\n"
+        f"{result['signal']} | "
+        f"LONG {result['long_score']} | "
+        f"SHORT {result['short_score']} | "
+        f"RSI {result['rsi']:.1f}"
+    )
+    ax.set_title(
+        title,
+        fontsize=13,
+        fontweight="bold"
+    )
+    ax.set_xlabel("Time")
+    ax.set_ylabel("Price")
+    ax.grid(
+        True,
+        alpha=0.25
+    )
+    ax.legend(
+        loc="best"
+    )
+    fig.autofmt_xdate()
+    plt.tight_layout()
+    image_buffer = io.BytesIO()
+    plt.savefig(
+        image_buffer,
+        format="png",
+        dpi=150,
+        bbox_inches="tight"
+    )
+    plt.close(fig)
+    image_buffer.seek(0)
+    return image_buffer
+# =========================================================
+# /START
+# =========================================================
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.effective_user.id
+    get_user_settings(user_id)
+    text = (
+        "🤖 POCKET OPTION SIGNAL BOT\n\n"
+        "Buradan aktiv və müddəti seç.\n\n"
+        "📊 Aktiv → Pocket Option-da işlətmək "
+        "istədiyin bazarı seç.\n\n"
+        "⏱ Müddət → əməliyyat müddətini seç.\n\n"
+        "Sonra 🔎 ANALİZ ET düyməsinə bas."
+    )
+    await update.message.reply_text(
+        text,
+        reply_markup=main_menu()
+    )
+# =========================================================
+# CALLBACKS
+# =========================================================
+async def button_handler(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+    query = update.callback_query
+    await query.answer()
+    user_id = query.from_user.id
+    settings = get_user_settings(
+        user_id
+    )
+    data = query.data
+    # -----------------------------------------------------
+    # ASSET MENU
+    # -----------------------------------------------------
+    if data == "choose_asset":
+        await query.edit_message_text(
+            "📊 AKTİV SEÇ:\n\n"
+            "Pocket Option-da istifadə edəcəyin "
+            "aktivi seç:",
+            reply_markup=asset_menu()
+        )
+        return
+    # -----------------------------------------------------
+    # TIMEFRAME MENU
+    # -----------------------------------------------------
+    if data == "choose_tf":
+        await query.edit_message_text(
+            "⏱ MÜDDƏT SEÇ:\n\n"
+            "Pocket Option əməliyyat müddətini seç:",
+            reply_markup=timeframe_menu()
+        )
+        return
+    # -----------------------------------------------------
+    # ASSET SELECTED
+    # -----------------------------------------------------
+    if data.startswith("asset:"):
+        symbol = data.split(
+            ":",
+            1
+        )[1]
+        settings["symbol"] = symbol
+        await query.edit_message_text(
+            f"✅ Aktiv seçildi:\n\n"
+            f"📊 {ASSETS.get(symbol, symbol)}\n\n"
+            f"İndi müddəti seç.",
+            reply_markup=timeframe_menu()
+        )
+        return
+    # -----------------------------------------------------
+    # TIMEFRAME SELECTED
+    # -----------------------------------------------------
+    if data.startswith("tf:"):
+        interval = data.split(
+            ":",
+            1
+        )[1]
+        settings["interval"] = interval
+        symbol_text = (
+            settings["symbol"]
+            if settings["symbol"]
+            else "Seçilməyib"
+        )
+        await query.edit_message_text(
+            f"✅ Müddət seçildi:\n\n"
+            f"📊 Aktiv: {symbol_text}\n"
+            f"⏱ Müddət: {TIMEFRAMES[interval]}\n\n"
+            f"İndi 🔎 ANALİZ ET düyməsinə bas.",
+            reply_markup=main_menu()
+        )
+        return
+    # -----------------------------------------------------
+    # STATUS
+    # -----------------------------------------------------
+    if data == "status":
+        symbol = settings["symbol"] or "Seçilməyib"
+        interval = settings["interval"]
+        interval_text = (
+            TIMEFRAMES.get(
+                interval,
+                "Seçilməyib"
+            )
+            if interval
+            else "Seçilməyib"
+        )
+        await query.edit_message_text(
+            "⚙️ HAZIRKI SEÇİM\n\n"
+            f"📊 Aktiv: {symbol}\n"
+            f"⏱ Müddət: {interval_text}",
+            reply_markup=main_menu()
+        )
+        return
+    # -----------------------------------------------------
+    # BACK
+    # -----------------------------------------------------
+    if data == "back":
+        await query.edit_message_text(
+            "🤖 POCKET OPTION SIGNAL BOT\n\n"
+            "Seçimlərini buradan et:",
+            reply_markup=main_menu()
+        )
+        return
+    # -----------------------------------------------------
+    # ANALYZE
+    # -----------------------------------------------------
+    if data == "analyze":
+        symbol = settings["symbol"]
+        interval = settings["interval"]
+        if not symbol:
+            await query.edit_message_text(
+                "❌ Əvvəlcə aktiv seç.\n\n"
+                "📊 Aktiv seç düyməsinə bas.",
+                reply_markup=main_menu()
+            )
+            return
+        if not interval:
+            await query.edit_message_text(
+                "❌ Əvvəlcə müddət seç.\n\n"
+                "⏱ Müddət seç düyməsinə bas.",
+                reply_markup=main_menu()
+            )
+            return
+        await query.edit_message_text(
+            "🔎 ANALİZ GEDİR...\n\n"
+            f"📊 {symbol}\n"
+            f"⏱ {TIMEFRAMES[interval]}\n\n"
+            "EMA + RSI + MACD + ATR + "
+            "Support/Resistance + trend təsdiqi yoxlanılır..."
+        )
+        result, error = analyze(
+            symbol,
+            interval
+        )
+        if result is None:
+            await query.message.reply_text(
+                "❌ ANALİZ ALINMADI\n\n"
+                f"Səbəb:\n{error}\n\n"
+                "Aktivin Twelve Data tərəfindən "
+                "dəstəkləndiyini və API limitini yoxla.",
+                reply_markup=main_menu()
+            )
+            return
+        # Higher timeframe confirmation
+        confirmation, confirmation_text = (
+            confirmation_score(
+                symbol,
+                interval
             )
         )
-    def polyline(values):
-        return " ".join(
-            f"{x(i):.1f},{y(v):.1f}"
-            for i, v in enumerate(values)
+        # Əsas siqnala confirmation tətbiq et
+        original_signal = result["signal"]
+        if original_signal == "🟢 CALL":
+            if confirmation == -1:
+                result["signal"] = "⚪ WAIT"
+                result["strength"] = "QARIŞIQ"
+                result["reasons"] = []
+        elif original_signal == "🔴 PUT":
+            if confirmation == 1:
+                result["signal"] = "⚪ WAIT"
+                result["strength"] = "QARIŞIQ"
+                result["reasons"] = []
+        # Chart
+        chart = create_chart(
+            result,
+            symbol,
+            interval
         )
-    signal = result["signal"]
-    if signal == "LONG":
-        signal_color = "#00c853"
-        signal_text = "LONG"
-    elif signal == "SHORT":
-        signal_color = "#ff1744"
-        signal_text = "SHORT"
-    else:
-        signal_color = "#9e9e9e"
-        signal_text = "WAIT"
-    title = html.escape(
-        f"{symbol} | {ALLOWED_TIMEFRAMES[interval]}"
-    )
-    svg = f"""
-<svg xmlns="http://www.w3.org/2000/svg"
-     width="{width}"
-     height="{height}"
-     viewBox="0 0 {width} {height}">
-<rect width="100%" height="100%"
-      fill="#111827"/>
-<text x="40" y="38"
-      fill="white"
-      font-size="25"
-      font-family="Arial"
-      font-weight="bold">
-{title}
-</text>
-<rect x="700" y="15"
-      width="160"
-      height="45"
-      rx="10"
-      fill="{signal_color}"/>
-<text x="780" y="45"
-      text-anchor="middle"
-      fill="white"
-      font-size="24"
-      font-family="Arial"
-      font-weight="bold">
-{signal_text}
-</text>
-<line x1="{left}" y1="{top}"
-      x2="{left}" y2="{top + chart_h}"
-      stroke="#374151"/>
-<line x1="{left}"
-      y1="{top + chart_h}"
-      x2="{left + chart_w}"
-      y2="{top + chart_h}"
-      stroke="#374151"/>
-<polyline points="{polyline(closes)}"
-          fill="none"
-          stroke="#ffffff"
-          stroke-width="3"/>
-<polyline points="{polyline(ema9)}"
-          fill="none"
-          stroke="#22c55e"
-          stroke-width="2"/>
-<polyline points="{polyline(ema21)}"
-          fill="none"
-          stroke="#f59e0b"
-          stroke-width="2"/>
-<polyline points="{polyline(ema50)}"
-          fill="none"
-          stroke="#ef4444"
-          stroke-width="2"/>
-<text x="65" y="500"
-      fill="#ffffff"
-      font-size="15"
-      font-family="Arial">
-PRICE
-</text>
-<text x="130" y="500"
-      fill="#22c55e"
-      font-size="15"
-      font-family="Arial">
-EMA9
-</text>
-<text x="190" y="500"
-      fill="#f59e0b"
-      font-size="15"
-      font-family="Arial">
-EMA21
-</text>
-<text x="260" y="500"
-      fill="#ef4444"
-      font-size="15"
-      font-family="Arial">
-EMA50
-</text>
-<text x="600" y="500"
-      fill="white"
-      font-size="16"
-      font-family="Arial">
-Score: {result["long"]}/{result["short"]}
-</text>
-</svg>
-"""
-    return svg.encode("utf-8")
-# =========================================================
-# TELEGRAM
-# =========================================================
-async def start(update, context):
-    await update.message.reply_text(
-        "🤖 GÜCLƏNDİRİLMİŞ SIGNAL BOT\n\n"
-        "📊 Aktiv seç:\n"
-        "/asset XAU/USD\n"
-        "/asset BTC/USD\n"
-        "/asset EUR/USD\n\n"
-        "⏱ Timeframe seç:\n"
-        "/tf 1min\n"
-        "/tf 5min\n"
-        "/tf 15min\n"
-        "/tf 30min\n"
-        "/tf 1h\n\n"
-        "🔎 Analiz:\n"
-        "/signal\n\n"
-        "⚙️ Seçim:\n"
-        "/status\n\n"
-        "Bot yalnız güclü uyğunluq olduqda "
-        "LONG/SHORT verir.\n\n"
-        "📈 Siqnalla birlikdə qrafik də göndərilir."
-    )
-async def asset(update, context):
-    user_id = update.effective_user.id
-    if user_id not in user_settings:
-        user_settings[user_id] = {
-            "symbol": "XAU/USD",
-            "interval": "1min"
-        }
-    if not context.args:
-        await update.message.reply_text(
-            "Aktiv yaz.\n\n"
-            "Məsələn:\n"
-            "/asset XAU/USD"
-        )
-        return
-    symbol = " ".join(
-        context.args
-    ).upper().strip()
-    user_settings[user_id]["symbol"] = symbol
-    await update.message.reply_text(
-        f"✅ Aktiv seçildi:\n\n"
-        f"📊 {symbol}\n\n"
-        f"İndi timeframe seç:\n"
-        f"/tf 1min\n"
-        f"/tf 5min\n"
-        f"/tf 15min\n"
-        f"/tf 30min\n"
-        f"/tf 1h"
-    )
-async def timeframe(update, context):
-    user_id = update.effective_user.id
-    if user_id not in user_settings:
-        user_settings[user_id] = {
-            "symbol": "XAU/USD",
-            "interval": "1min"
-        }
-    if not context.args:
-        await update.message.reply_text(
-            "/tf 1min\n"
-            "/tf 5min\n"
-            "/tf 15min\n"
-            "/tf 30min\n"
-            "/tf 1h"
-        )
-        return
-    interval = (
-        context.args[0]
-        .lower()
-        .strip()
-    )
-    if interval not in ALLOWED_TIMEFRAMES:
-        await update.message.reply_text(
-            "❌ Dəstəklənən timeframe-lər:\n\n"
-            "/tf 1min\n"
-            "/tf 5min\n"
-            "/tf 15min\n"
-            "/tf 30min\n"
-            "/tf 1h"
-        )
-        return
-    user_settings[user_id][
-        "interval"
-    ] = interval
-    await update.message.reply_text(
-        f"✅ Timeframe seçildi:\n\n"
-        f"⏱ {ALLOWED_TIMEFRAMES[interval]}\n\n"
-        f"İndi /signal yaz."
-    )
-async def status(update, context):
-    user_id = update.effective_user.id
-    settings = user_settings.get(
-        user_id,
-        {
-            "symbol": "XAU/USD",
-            "interval": "1min"
-        }
-    )
-    await update.message.reply_text(
-        f"⚙️ HAZIRKI SEÇİM\n\n"
-        f"📊 Aktiv: {settings['symbol']}\n"
-        f"⏱ Timeframe: "
-        f"{ALLOWED_TIMEFRAMES[settings['interval']]}\n\n"
-        f"🔎 Analiz: /signal"
-    )
-async def signal(update, context):
-    user_id = update.effective_user.id
-    settings = user_settings.get(
-        user_id,
-        {
-            "symbol": "XAU/USD",
-            "interval": "1min"
-        }
-    )
-    symbol = settings["symbol"]
-    interval = settings["interval"]
-    await update.message.reply_text(
-        f"🔎 ANALİZ EDİLİR...\n\n"
-        f"📊 {symbol}\n"
-        f"⏱ {ALLOWED_TIMEFRAMES[interval]}\n\n"
-        f"EMA 9 / 21 / 50\n"
-        f"RSI 14\n"
-        f"MACD\n"
-        f"ATR\n"
-        f"Support / Resistance\n"
-        f"Yuxarı timeframe təsdiqi"
-    )
-    result, error = analyze(
-        symbol,
-        interval
-    )
-    if result is None:
-        await update.message.reply_text(
-            f"❌ ANALİZ ALINMADI\n\n"
-            f"Səbəb:\n{error}"
-        )
-        return
-    reasons = ""
-    if result["reasons"]:
-        reasons = "\n".join(
-            "• " + r
-            for r in result["reasons"]
-        )
-    signal_emoji = {
-        "LONG": "🟢",
-        "SHORT": "🔴",
-        "WAIT": "⚪"
-    }[result["signal"]]
-    message = (
-        "━━━━━━━━━━━━━━━━━━\n"
-        "📊 SIGNAL RESULT\n"
-        "━━━━━━━━━━━━━━━━━━\n\n"
-        f"📌 Aktiv: {symbol}\n"
-        f"⏱ Timeframe: "
-        f"{ALLOWED_TIMEFRAMES[interval]}\n\n"
-        f"💰 Qiymət: "
-        f"{result['price']}\n"
-        f"📈 RSI: "
-        f"{result['rsi']:.2f}\n\n"
-        f"🟢 LONG SCORE: "
-        f"{result['long']}/100\n"
-        f"🔴 SHORT SCORE: "
-        f"{result['short']}/100\n\n"
-        f"{signal_emoji} SİQNAL: "
-        f"{result['signal']}\n"
-        f"💪 Güc: "
-        f"{result['strength']}\n\n"
-        f"🔎 Yuxarı TF: "
-        f"{ALLOWED_TIMEFRAMES[result['confirm_tf']]}\n"
-        f"Trend: "
-        f"{result['confirmation']}\n"
-    )
-    if reasons:
-        message += (
-            "\n✅ TƏSDİQLƏR:\n"
-            f"{reasons}\n"
-        )
-    message += (
-        "\n━━━━━━━━━━━━━━━━━━\n"
-        "📌 Qrafik aşağıda göndərilir.\n\n"
-        "⚠️ Bu texniki analizdir. "
-        "Qazanc və 99% dəqiqlik zəmanəti yoxdur."
-    )
-    await update.message.reply_text(
-        message
-    )
-    # Qrafik
-    svg_data = make_chart(
-        result,
-        symbol,
-        interval
-    )
-    # Telegram SVG-ni şəkil kimi qəbul etmədiyi
-    # hallarda fayl kimi göndərilir.
-    # Buna görə SVG-ni sənəd kimi göndəririk.
-    await update.message.reply_document(
-        document=InputFile(
-            io.BytesIO(svg_data),
-            filename="signal_chart.svg"
-        ),
-        caption=(
-            f"{signal_emoji} {symbol} — "
+        # Signal text
+        reasons_text = ""
+        if result["reasons"]:
+            reasons_text = (
+                "\n\n📌 Təsdiqlər:\n"
+                +
+                "\n".join(
+                    "• " + x
+                    for x in result["reasons"]
+                )
+            )
+        message = (
+            f"📊 {symbol}\n"
+            f"⏱ Müddət: {TIMEFRAMES[interval]}\n\n"
+            f"💰 Qiymət: "
+            f"{result['price']:.5f}\n"
+            f"RSI: "
+            f"{result['rsi']:.2f}\n\n"
+            f"🟢 CALL score: "
+            f"{result['long_score']}/100\n"
+            f"🔴 PUT score: "
+            f"{result['short_score']}/100\n"
+            f"📐 Fərq: "
+            f"{result['difference']}\n\n"
+            f"📢 SİQNAL: "
             f"{result['signal']}\n"
-            f"Score: "
-            f"{result['long']}/"
-            f"{result['short']}"
+            f"💪 Güc: "
+            f"{result['strength']}\n\n"
+            f"🔭 Yuxarı TF: "
+            f"{confirmation_text}"
+            f"{reasons_text}\n\n"
+            "⚠️ Bu texniki analiz siqnalıdır. "
+            "Qazanc və dəqiqlik zəmanəti yoxdur."
         )
+        await query.message.reply_photo(
+            photo=InputFile(
+                chart,
+                filename="pocket_option_signal.png"
+            ),
+            caption=message,
+            reply_markup=main_menu()
+        )
+        return
+# =========================================================
+# /STATUS COMMAND
+# =========================================================
+async def status_command(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+    user_id = update.effective_user.id
+    settings = get_user_settings(
+        user_id
+    )
+    symbol = (
+        settings["symbol"]
+        or "Seçilməyib"
+    )
+    interval = settings["interval"]
+    interval_text = (
+        TIMEFRAMES.get(
+            interval,
+            "Seçilməyib"
+        )
+        if interval
+        else "Seçilməyib"
+    )
+    await update.message.reply_text(
+        "⚙️ HAZIRKI SEÇİM\n\n"
+        f"📊 Aktiv: {symbol}\n"
+        f"⏱ Müddət: {interval_text}",
+        reply_markup=main_menu()
     )
 # =========================================================
-# START
+# MAIN
 # =========================================================
 def main():
     if not TELEGRAM_TOKEN:
@@ -773,22 +838,24 @@ def main():
         .build()
     )
     app.add_handler(
-        CommandHandler("start", start)
+        CommandHandler(
+            "start",
+            start
+        )
     )
     app.add_handler(
-        CommandHandler("asset", asset)
+        CommandHandler(
+            "status",
+            status_command
+        )
     )
     app.add_handler(
-        CommandHandler("tf", timeframe)
-    )
-    app.add_handler(
-        CommandHandler("status", status)
-    )
-    app.add_handler(
-        CommandHandler("signal", signal)
+        CallbackQueryHandler(
+            button_handler
+        )
     )
     print(
-        "SIGNAL BOT STARTED"
+        "POCKET OPTION SIGNAL BOT STARTED"
     )
     app.run_polling()
 if __name__ == "__main__":
