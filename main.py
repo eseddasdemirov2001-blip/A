@@ -1,5 +1,6 @@
 import os
 import io
+import time
 import requests
 import pandas as pd
 import matplotlib
@@ -31,19 +32,13 @@ ASSETS = {
     "ETH/USD": "ETH/USD",
 }
 
-TIMEFRAMES = {
-    "1min": "1min",
-    "5min": "5min",
-    "15min": "15min",
-    "30min": "30min",
-}
-
 
 # =========================
 # SETTINGS
 # =========================
 
 def get_settings(user_id):
+
     if user_id not in user_settings:
         user_settings[user_id] = {
             "asset": "XAU/USD",
@@ -58,6 +53,7 @@ def get_settings(user_id):
 # =========================
 
 def main_menu():
+
     return InlineKeyboardMarkup([
         [
             InlineKeyboardButton(
@@ -81,6 +77,7 @@ def main_menu():
 
 
 def after_signal_menu():
+
     return InlineKeyboardMarkup([
         [
             InlineKeyboardButton(
@@ -102,9 +99,11 @@ def after_signal_menu():
 
 
 def asset_menu():
+
     buttons = []
 
     for asset in ASSETS:
+
         buttons.append([
             InlineKeyboardButton(
                 asset,
@@ -123,28 +122,47 @@ def asset_menu():
 
 
 def time_menu():
+
     return InlineKeyboardMarkup([
         [
             InlineKeyboardButton(
-                "1 dəqiqə",
+                "⚡ 5 saniyə",
+                callback_data="time:5s"
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                "⚡ 15 saniyə",
+                callback_data="time:15s"
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                "⚡ 30 saniyə",
+                callback_data="time:30s"
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                "⏱ 1 dəqiqə",
                 callback_data="time:1min"
             )
         ],
         [
             InlineKeyboardButton(
-                "5 dəqiqə",
+                "⏱ 5 dəqiqə",
                 callback_data="time:5min"
             )
         ],
         [
             InlineKeyboardButton(
-                "15 dəqiqə",
+                "⏱ 15 dəqiqə",
                 callback_data="time:15min"
             )
         ],
         [
             InlineKeyboardButton(
-                "30 dəqiqə",
+                "⏱ 30 dəqiqə",
                 callback_data="time:30min"
             )
         ],
@@ -158,7 +176,7 @@ def time_menu():
 
 
 # =========================
-# DATA
+# TWELVE DATA
 # =========================
 
 def get_data(asset, timeframe):
@@ -182,6 +200,7 @@ def get_data(asset, timeframe):
     data = response.json()
 
     if "values" not in data:
+
         raise Exception(
             data.get(
                 "message",
@@ -189,7 +208,9 @@ def get_data(asset, timeframe):
             )
         )
 
-    df = pd.DataFrame(data["values"])
+    df = pd.DataFrame(
+        data["values"]
+    )
 
     for col in [
         "open",
@@ -197,16 +218,161 @@ def get_data(asset, timeframe):
         "low",
         "close"
     ]:
+
         df[col] = pd.to_numeric(
             df[col],
             errors="coerce"
         )
 
-    df = df.sort_values("datetime")
+    df = df.sort_values(
+        "datetime"
+    )
+
     df = df.dropna()
-    df = df.reset_index(drop=True)
+
+    df = df.reset_index(
+        drop=True
+    )
 
     return df
+
+
+# =========================
+# REAL TIME PRICE
+# =========================
+
+def get_price(asset):
+
+    url = "https://api.twelvedata.com/price"
+
+    params = {
+        "symbol": asset,
+        "apikey": TWELVE_DATA_KEY
+    }
+
+    response = requests.get(
+        url,
+        params=params,
+        timeout=10
+    )
+
+    data = response.json()
+
+    if "price" not in data:
+
+        raise Exception(
+            data.get(
+                "message",
+                "Qiymət alınmadı."
+            )
+        )
+
+    return float(
+        data["price"]
+    )
+
+
+# =========================
+# SHORT SIGNAL
+# =========================
+
+def short_signal(
+    asset,
+    seconds
+):
+
+    prices = []
+
+    # başlanğıc qiymət
+    first = get_price(
+        asset
+    )
+
+    prices.append(first)
+
+    # qiymətləri toplayırıq
+    # hər 2 saniyədən bir
+    # maksimum 15 saniyəlik pəncərə
+    samples = max(
+        3,
+        seconds // 2
+    )
+
+    for _ in range(samples - 1):
+
+        time.sleep(2)
+
+        try:
+
+            price = get_price(
+                asset
+            )
+
+            prices.append(
+                price
+            )
+
+        except Exception:
+            pass
+
+    if len(prices) < 2:
+
+        raise Exception(
+            "Qısa müddətli qiymət məlumatı alınmadı."
+        )
+
+    first_price = prices[0]
+    last_price = prices[-1]
+
+    movement = (
+        last_price -
+        first_price
+    )
+
+    # momentum
+    positive = 0
+    negative = 0
+
+    for i in range(
+        1,
+        len(prices)
+    ):
+
+        if prices[i] > prices[i - 1]:
+            positive += 1
+
+        elif prices[i] < prices[i - 1]:
+            negative += 1
+
+    call_score = 0
+    put_score = 0
+
+    if movement > 0:
+        call_score += 50
+    else:
+        put_score += 50
+
+    if positive > negative:
+        call_score += 30
+    else:
+        put_score += 30
+
+    if last_price > first_price:
+        call_score += 20
+    else:
+        put_score += 20
+
+    if call_score >= put_score:
+        signal = "CALL"
+    else:
+        signal = "PUT"
+
+    return {
+        "signal": signal,
+        "price": last_price,
+        "call": call_score,
+        "put": put_score
+    }
 
 
 # =========================
@@ -215,7 +381,6 @@ def get_data(asset, timeframe):
 
 def indicators(df):
 
-    # EMA
     df["ema9"] = df["close"].ewm(
         span=9,
         adjust=False
@@ -236,7 +401,6 @@ def indicators(df):
         adjust=False
     ).mean()
 
-    # RSI
     delta = df["close"].diff()
 
     gain = delta.where(
@@ -249,8 +413,13 @@ def indicators(df):
         0
     )
 
-    avg_gain = gain.rolling(14).mean()
-    avg_loss = loss.rolling(14).mean()
+    avg_gain = gain.rolling(
+        14
+    ).mean()
+
+    avg_loss = loss.rolling(
+        14
+    ).mean()
 
     rs = avg_gain / avg_loss.replace(
         0,
@@ -261,7 +430,6 @@ def indicators(df):
         100 / (1 + rs)
     )
 
-    # MACD
     ema12 = df["close"].ewm(
         span=12,
         adjust=False
@@ -272,9 +440,14 @@ def indicators(df):
         adjust=False
     ).mean()
 
-    df["macd"] = ema12 - ema26
+    df["macd"] = (
+        ema12 -
+        ema26
+    )
 
-    df["macd_signal"] = df["macd"].ewm(
+    df["macd_signal"] = df[
+        "macd"
+    ].ewm(
         span=9,
         adjust=False
     ).mean()
@@ -284,45 +457,26 @@ def indicators(df):
         df["macd_signal"]
     )
 
-    # ATR
-    high_low = df["high"] - df["low"]
-
-    high_close = (
-        df["high"] -
-        df["close"].shift()
-    ).abs()
-
-    low_close = (
-        df["low"] -
-        df["close"].shift()
-    ).abs()
-
-    tr = pd.concat(
-        [
-            high_low,
-            high_close,
-            low_close
-        ],
-        axis=1
-    ).max(axis=1)
-
-    df["atr"] = tr.rolling(14).mean()
-
     return df
 
 
 # =========================
-# ANALYSIS
+# NORMAL SIGNAL
 # =========================
 
-def analyze(asset, timeframe):
+def normal_signal(
+    asset,
+    timeframe
+):
 
     df = get_data(
         asset,
         timeframe
     )
 
-    df = indicators(df)
+    df = indicators(
+        df
+    )
 
     last = df.iloc[-1]
     prev = df.iloc[-2]
@@ -330,84 +484,45 @@ def analyze(asset, timeframe):
     call = 0
     put = 0
 
-    # -------------------------
-    # EMA TREND
-    # -------------------------
-
-    if (
-        last["ema9"] >
-        last["ema21"]
-    ):
+    if last["ema9"] > last["ema21"]:
         call += 20
     else:
         put += 20
 
-    if (
-        last["ema21"] >
-        last["ema50"]
-    ):
+    if last["ema21"] > last["ema50"]:
         call += 15
     else:
         put += 15
 
-    if (
-        last["ema50"] >
-        last["ema200"]
-    ):
+    if last["ema50"] > last["ema200"]:
         call += 15
     else:
         put += 15
-
-    # -------------------------
-    # PRICE POSITION
-    # -------------------------
 
     if last["close"] > last["ema21"]:
         call += 15
     else:
         put += 15
 
-    # -------------------------
-    # RSI
-    # -------------------------
-
-    rsi = float(last["rsi"])
-
-    if rsi > 50:
+    if last["rsi"] > 50:
         call += 15
     else:
         put += 15
-
-    # -------------------------
-    # MACD
-    # -------------------------
 
     if last["macd"] > last["macd_signal"]:
         call += 15
     else:
         put += 15
 
-    # -------------------------
-    # MACD MOMENTUM
-    # -------------------------
-
     if last["hist"] > prev["hist"]:
         call += 10
     else:
         put += 10
 
-    # -------------------------
-    # CANDLE
-    # -------------------------
-
     if last["close"] > last["open"]:
         call += 10
     else:
         put += 10
-
-    # -------------------------
-    # LAST 3 CANDLES
-    # -------------------------
 
     recent = df.iloc[-3:]
 
@@ -427,10 +542,6 @@ def analyze(asset, timeframe):
     if bearish >= 2:
         put += 10
 
-    # -------------------------
-    # FINAL SIGNAL
-    # -------------------------
-
     if call >= put:
         signal = "CALL"
     else:
@@ -438,15 +549,49 @@ def analyze(asset, timeframe):
 
     return {
         "signal": signal,
-        "price": float(last["close"]),
+        "price": float(
+            last["close"]
+        ),
         "call": call,
-        "put": put,
-        "rsi": rsi
+        "put": put
     }
 
 
 # =========================
-# IMAGE
+# ANALYZE
+# =========================
+
+def analyze(
+    asset,
+    timeframe
+):
+
+    if timeframe in [
+        "5s",
+        "15s",
+        "30s"
+    ]:
+
+        seconds = int(
+            timeframe.replace(
+                "s",
+                ""
+            )
+        )
+
+        return short_signal(
+            asset,
+            seconds
+        )
+
+    return normal_signal(
+        asset,
+        timeframe
+    )
+
+
+# =========================
+# PNG
 # =========================
 
 def create_png(
@@ -603,8 +748,7 @@ async def send_signal(
                 f"⏱ Müddət: {timeframe}\n"
                 f"💰 Qiymət: {result['price']}\n\n"
                 f"📈 CALL: {result['call']}\n"
-                f"📉 PUT: {result['put']}\n"
-                f"RSI: {result['rsi']:.2f}"
+                f"📉 PUT: {result['put']}"
             )
 
         else:
@@ -615,8 +759,7 @@ async def send_signal(
                 f"⏱ Müddət: {timeframe}\n"
                 f"💰 Qiymət: {result['price']}\n\n"
                 f"📈 CALL: {result['call']}\n"
-                f"📉 PUT: {result['put']}\n"
-                f"RSI: {result['rsi']:.2f}"
+                f"📉 PUT: {result['put']}"
             )
 
         await query.message.reply_photo(
@@ -631,7 +774,7 @@ async def send_signal(
     except Exception as e:
 
         await query.message.reply_text(
-            "❌ Məlumat alınarkən xəta oldu:\n\n"
+            "❌ Analiz zamanı xəta:\n\n"
             + str(e),
             reply_markup=after_signal_menu()
         )
@@ -672,13 +815,12 @@ async def callback(
 
     await query.answer()
 
-    user_id = query.from_user.id
-
-    settings = get_settings(user_id)
+    settings = get_settings(
+        query.from_user.id
+    )
 
     data = query.data
 
-    # Aktiv menyusu
     if data == "asset_menu":
 
         await query.edit_message_text(
@@ -688,7 +830,6 @@ async def callback(
 
         return
 
-    # Müddət menyusu
     if data == "time_menu":
 
         await query.edit_message_text(
@@ -698,7 +839,6 @@ async def callback(
 
         return
 
-    # Aktiv seçimi
     if data.startswith("asset:"):
 
         settings["asset"] = data.split(
@@ -707,7 +847,7 @@ async def callback(
         )[1]
 
         await query.edit_message_text(
-            "✅ AKTİV DƏYİŞDİRİLDİ\n\n"
+            "✅ AKTİV SEÇİLDİ\n\n"
             f"📊 {settings['asset']}\n"
             f"⏱ {settings['timeframe']}",
             reply_markup=main_menu()
@@ -715,7 +855,6 @@ async def callback(
 
         return
 
-    # Müddət seçimi
     if data.startswith("time:"):
 
         settings["timeframe"] = data.split(
@@ -724,7 +863,7 @@ async def callback(
         )[1]
 
         await query.edit_message_text(
-            "✅ MÜDDƏT DƏYİŞDİRİLDİ\n\n"
+            "✅ MÜDDƏT SEÇİLDİ\n\n"
             f"📊 {settings['asset']}\n"
             f"⏱ {settings['timeframe']}",
             reply_markup=main_menu()
@@ -732,19 +871,17 @@ async def callback(
 
         return
 
-    # Geri
     if data == "back":
 
         await query.edit_message_text(
             "🤖 POCKET OPTION SİQNAL BOTU\n\n"
-            f"📊 {settings['asset']}\n"
-            f"⏱ {settings['timeframe']}",
+            f"📊 Aktiv: {settings['asset']}\n"
+            f"⏱ Müddət: {settings['timeframe']}",
             reply_markup=main_menu()
         )
 
         return
 
-    # İlk siqnal
     if data == "signal":
 
         await send_signal(
@@ -754,7 +891,6 @@ async def callback(
 
         return
 
-    # YENİ SİQNAL
     if data == "new_signal":
 
         await send_signal(
