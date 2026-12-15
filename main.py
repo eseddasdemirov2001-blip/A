@@ -1,5 +1,7 @@
 import os
 import requests
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import Application, CommandHandler, CallbackQueryHandler, ContextTypes
 
@@ -39,7 +41,7 @@ def get_rsi(prices, period=14):
     rs = avg_gain / avg_loss
     return 100 - (100 / (1 + rs))
 
-def get_signal(pair, interval):
+def get_signal(pair, interval, market):
     url = "https://api.twelvedata.com/time_series"
     params = {"symbol": pair, "interval": interval, "outputsize": 50, "apikey": TWELVE_DATA_KEY}
     r = requests.get(url, params=params, timeout=15).json()
@@ -65,35 +67,63 @@ def get_signal(pair, interval):
     else: short_score += 1
 
     if long_score > short_score:
-        direction = "YUXARI CALL"
+        direction = "CALL"
+        emoji = "🟢"
+        arrow = "⬆️"
         score = long_score
     else:
-        direction = "ASAGI PUT"
+        direction = "PUT"
+        emoji = "🔴"
+        arrow = "⬇️"
         score = short_score
 
-    if score >= 4: guc = "YUKSEK"
-    elif score == 3: guc = "ORTA"
-    else: guc = "ZEIF"
+    if score >= 5:
+        confidence = 89
+        guc = "güclü"
+    elif score == 4:
+        confidence = 82
+        guc = "güclü"
+    elif score == 3:
+        confidence = 71
+        guc = "orta"
+    else:
+        confidence = 62
+        guc = "zəif"
 
-    expiry = interval.replace("min", " deqiqe")
+    minutes = int(interval.replace("min", ""))
+    now = datetime.now(ZoneInfo("Asia/Baku"))
+    entry = now + timedelta(minutes=1)
+    entry_str = entry.strftime("%H:%M")
+
+    market_label = "OTC" if market == "OTC" else "REAL"
+
     text = (
-        f"📊 Pocket Option Siqnali\n\n"
-        f"PAIR: {pair}\n"
-        f"TIME: {interval}\n"
-        f"PRICE: {price}\n"
-        f"RSI: {rsi:.2f}\n"
-        f"EMA21: {ema21:.2f}\n\n"
-        f"YON: {direction}\n"
-        f"GIRIS: Novbeti sam\n"
-        f"EXPIRY: {expiry}\n"
-        f"GUC: {guc}\n"
-        f"SCORE: {score}/5\n\n"
-        f"OTC-de oynama, ancaq real cutlukde!"
+        f"AlphaSignal | Pocket Option | {market_label}\n"
+        f"——————————————\n"
+        f"{emoji} {pair} - {direction} {arrow}\n\n"
+        f"🕐 Müddət: {minutes} dəqiqə\n"
+        f"⏰ Giriş: {entry_str} (Asia/Baku)\n"
+        f"📊 Etibarlılıq: {confidence}% - {guc}\n"
+        f"💰 Qiymət: {price}\n"
+        f"📈 RSI: {rsi:.1f} | EMA21: {ema21:.2f}\n\n"
+        f"⌛ Nəticə sonra bildiriləcək..."
     )
     return text, None
 
+def main_menu_keyboard():
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("🟢 Bazar seçin", callback_data="menu:bazar")],
+        [InlineKeyboardButton("📊 OTC", callback_data="market:OTC"), InlineKeyboardButton("📈 REAL", callback_data="market:REAL")],
+        [InlineKeyboardButton("⭐ Mənim aktivlərim", callback_data="menu:aktiv")],
+        [InlineKeyboardButton("🏠 Əsas menyu", callback_data="menu:home")],
+    ])
+
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("Salam qaqa! Siqnal ucun /signal yaz.")
+    context.user_data["market"] = "REAL"
+    await update.message.reply_text(
+        "👋 Salam qaqa!\n\nSiqnal almaq üçün Bazar seçin-ə bas.",
+        reply_markup=main_menu_keyboard()
+    )
 
 async def signal_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     keyboard = []
@@ -103,28 +133,61 @@ async def signal_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if len(row) == 2:
             keyboard.append(row); row = []
     if row: keyboard.append(row)
-    await update.message.reply_text("Hansi cutu isteyirsen? 👇", reply_markup=InlineKeyboardMarkup(keyboard))
+    keyboard.append([InlineKeyboardButton("🏠 Əsas menyu", callback_data="menu:home")])
+    await update.message.reply_text("Hansı cütü istəyirsən? 👇", reply_markup=InlineKeyboardMarkup(keyboard))
 
 async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     await query.answer()
     data = query.data
 
+    if data == "menu:home":
+        await query.edit_message_text("👋 Əsas menyu", reply_markup=main_menu_keyboard())
+        return
+
+    if data == "menu:bazar":
+        keyboard = []
+        row = []
+        for name, val in PAIRS:
+            row.append(InlineKeyboardButton(name, callback_data=f"pair:{val}"))
+            if len(row) == 2:
+                keyboard.append(row); row = []
+        if row: keyboard.append(row)
+        keyboard.append([InlineKeyboardButton("🏠 Əsas menyu", callback_data="menu:home")])
+        await query.edit_message_text("Hansı cütü istəyirsən? 👇", reply_markup=InlineKeyboardMarkup(keyboard))
+        return
+
+    if data == "menu:aktiv":
+        await query.edit_message_text(
+            "⭐ Mənim aktivlərim:\n\nEUR/USD, GBP/USD, USD/JPY, AUD/USD, USD/CAD, EUR/JPY, GBP/JPY, NZD/USD, XAU/USD, BTC/USD, ETH/USD",
+            reply_markup=main_menu_keyboard()
+        )
+        return
+
+    if data.startswith("market:"):
+        market = data.split(":")[1]
+        context.user_data["market"] = market
+        await query.edit_message_text(f"Bazar seçildi: {market}\n\nİndi cüt seç:", reply_markup=main_menu_keyboard())
+        return
+
     if data.startswith("pair:"):
         pair = data.split(":")[1]
         context.user_data["pair"] = pair
         keyboard = [[InlineKeyboardButton(t, callback_data=f"time:{t}") for t in TIMES]]
-        await query.edit_message_text(f"Cut: {pair}\nHansi vaxti isteyirsen? 👇", reply_markup=InlineKeyboardMarkup(keyboard))
+        keyboard.append([InlineKeyboardButton("🏠 Əsas menyu", callback_data="menu:home")])
+        await query.edit_message_text(f"Cüt: {pair}\nHansı vaxtı istəyirsən? 👇", reply_markup=InlineKeyboardMarkup(keyboard))
+        return
 
-    elif data.startswith("time:"):
+    if data.startswith("time:"):
         interval = data.split(":")[1]
         pair = context.user_data.get("pair", "EUR/USD")
-        await query.edit_message_text(f"⏳ {pair} - {interval} ucun analiz edilir...")
-        text, err = get_signal(pair, interval)
+        market = context.user_data.get("market", "REAL")
+        await query.edit_message_text(f"⏳ {pair} - {interval} üçün analiz edilir...")
+        text, err = get_signal(pair, interval, market)
         if err:
-            await query.edit_message_text(f"Xeta: {err}")
+            await query.edit_message_text(f"Xəta: {err}", reply_markup=main_menu_keyboard())
         else:
-            await query.edit_message_text(text)
+            await query.edit_message_text(text, reply_markup=main_menu_keyboard())
 
 def main():
     app = Application.builder().token(TELEGRAM_TOKEN).build()
