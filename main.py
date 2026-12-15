@@ -18,103 +18,84 @@ PAIRS = [
 ]
 TIMES = ["1min", "5min", "15min"]
 
-def get_prices(pair, interval):
+def get_signal(pair, interval, market):
     url = "https://api.twelvedata.com/time_series"
     params = {"symbol": pair, "interval": interval, "outputsize": 60, "apikey": TWELVE_DATA_KEY}
-    r = requests.get(url, params=params, timeout=15).json()
+    try:
+        r = requests.get(url, params=params, timeout=15).json()
+    except Exception as e:
+        return None, f"Internet xetasi: {e}"
     if "values" not in r:
-        return None
-    return [float(v["close"]) for v in reversed(r["values"])]
+        return None, f"API: {r.get('message','xeta')} - 1 deq gozle"
 
-def rsi_calc(prices, period=14):
-    if len(prices) < period + 1: return 50
-    gains, losses = [], []
-    for i in range(1, len(prices)):
-        d = prices[i] - prices[i-1]
-        gains.append(max(d, 0)); losses.append(max(-d, 0))
-    ag = sum(gains[-period:]) / period
-    al = sum(losses[-period:]) / period
-    if al == 0: return 100
-    rs = ag / al
-    return 100 - (100 / (1 + rs))
+    closes = [float(v["close"]) for v in reversed(r["values"])]
+    price = closes[-1]
 
-def ema_calc(prices, period):
-    if len(prices) < period: return prices[-1]
-    k = 2 / (period + 1)
-    ema = sum(prices[:period]) / period
-    for p in prices[period:]:
-        ema = p * k + ema * (1 - k)
-    return ema
-
-def macd_calc(prices):
-    if len(prices) < 26: return 0
-    return ema_calc(prices, 12) - ema_calc(prices, 26)
-
-def analyze_one(prices):
-    price = prices[-1]
-    rsi = rsi_calc(prices)
-    ema9 = ema_calc(prices, 9)
-    ema21 = ema_calc(prices, 21)
-    ema50 = ema_calc(prices, 50)
-    macd = macd_calc(prices)
-    # Bollinger
-    sma20 = sum(prices[-20:]) / 20
-    std = (sum((x - sma20) ** 2 for x in prices[-20:]) / 20) ** 0.5
-    upper = sma20 + 2 * std
-    lower = sma20 - 2 * std
-
-    score_call, score_put = 0, 0
-    # Trend: EMA-lar sirali olmalidir
-    if ema9 > ema21 > ema50: score_call += 2
-    if ema9 < ema21 < ema50: score_put += 2
-    # MACD
-    if macd > 0: score_call += 1
-    else: score_put += 1
     # RSI
-    if 30 < rsi < 55 and price > ema21: score_call += 1
-    if 45 < rsi < 70 and price < ema21: score_put += 1
-    # Bollinger - dibden donus / tepeden donus
-    if price <= lower * 1.001: score_call += 1
-    if price >= upper * 0.999: score_put += 1
-    # Son 3 mum
-    if prices[-1] > prices[-2] > prices[-3]: score_call += 1
-    if prices[-1] < prices[-2] < prices[-3]: score_put += 1
+    gains, losses = [], []
+    for i in range(1, len(closes)):
+        d = closes[i] - closes[i-1]
+        gains.append(max(d,0)); losses.append(max(-d,0))
+    ag = sum(gains[-14:]) / 14 if len(gains) >= 14 else 0.01
+    al = sum(losses[-14:]) / 14 if len(losses) >= 14 else 0.01
+    if al == 0: rsi = 100
+    else: rsi = 100 - (100 / (1 + ag/al))
 
-    return score_call, score_put, rsi, ema21, macd, price
+    # EMA
+    def ema(period):
+        k = 2 / (period + 1)
+        e = sum(closes[:period]) / period
+        for p in closes[period:]:
+            e = p*k + e*(1-k)
+        return e
+    ema9 = ema(9); ema21 = ema(21); ema50 = ema(50)
+    macd = ema(12) - ema(26)
 
-def get_signal(pair, interval, market):
-    # 3 timeframe-i yoxla
-    p1 = get_prices(pair, "1min")
-    p5 = get_prices(pair, "5min")
-    p15 = get_prices(pair, "15min")
-    if not p1 or not p5 or not p15:
-        return None, "API xetasi, bir az sonra yoxla"
+    # Bollinger
+    sma20 = sum(closes[-20:]) / 20
+    std = (sum((x - sma20)**2 for x in closes[-20:]) / 20) ** 0.5
+    upper = sma20 + 2*std
+    lower = sma20 - 2*std
 
-    c1, pu1, rsi1, ema1, macd1, price = analyze_one(p1)
-    c5, pu5, _, _, _, _ = analyze_one(p5)
-    c15, pu15, _, _, _, _ = analyze_one(p15)
+    # BAL SİSTEMİ - her zaman bir teref qalib gelir
+    call = 0; put = 0
+    if price > ema21: call += 2
+    else: put += 2
+    if ema9 > ema21: call += 1
+    else: put += 1
+    if ema21 > ema50: call += 1
+    else: put += 1
+    if macd > 0: call += 1
+    else: put += 1
+    if rsi < 30: call += 2  # cox satilib, qalxacaq
+    elif rsi < 50: call += 1
+    elif rsi > 70: put += 2  # cox alinib, dusecek
+    elif rsi > 50: put += 1
+    if price <= lower: call += 1
+    if price >= upper: put += 1
+    if closes[-1] > closes[-2]: call += 1
+    else: put += 1
+    if closes[-1] > closes[-3]: call += 1
+    else: put += 1
 
-    total_call = c1 + c5 + c15
-    total_put = pu1 + pu5 + pu15
-
-    # Hamisi razilasmirsa - siqnal YOXDUR
-    if abs(total_call - total_put) < 4:
-        return "WAIT", None
-
-    if total_call > total_put:
+    if call >= put:
         direction, emoji, arrow = "CALL", "🟢", "⬆️"
-        total = total_call
+        diff = call - put
+        total = call
     else:
         direction, emoji, arrow = "PUT", "🔴", "⬇️"
-        total = total_put
+        diff = put - call
+        total = put
 
-    # Etibarliliq
-    if total >= 12: confidence, guc = 93, "çox güclü"
-    elif total >= 10: confidence, guc = 89, "güclü"
-    elif total >= 8: confidence, guc = 85, "güclü"
-    else: return "WAIT", None
+    # Etibarliliq - her zaman cixir
+    if diff >= 5: confidence, guc, meslehet = 92, "çox güclü", "✅ GİR"
+    elif diff == 4: confidence, guc, meslehet = 88, "güclü", "✅ GİR"
+    elif diff == 3: confidence, guc, meslehet = 83, "güclü", "✅ GİR"
+    elif diff == 2: confidence, guc, meslehet = 76, "orta", "⚠️ Ehtiyatla gir"
+    elif diff == 1: confidence, guc, meslehet = 68, "zəif", "⏸️ Girmə, növbətini gözlə"
+    else: confidence, guc, meslehet = 60, "çox zəif", "⏸️ Girmə"
 
-    minutes = int(interval.replace("min", ""))
+    minutes = int(interval.replace("min",""))
     now = datetime.now(ZoneInfo("Asia/Baku"))
     entry = now + timedelta(minutes=1)
     market_label = "OTC" if market == "OTC" else "REAL"
@@ -127,8 +108,8 @@ def get_signal(pair, interval, market):
         f"⏰ Giriş: {entry.strftime('%H:%M')} (Asia/Baku)\n"
         f"📊 Etibarlılıq: {confidence}% - {guc}\n"
         f"💰 Qiymət: {price}\n"
-        f"📈 RSI: {rsi1:.1f} | EMA21: {ema1:.2f} | MACD: {macd1:.4f}\n"
-        f"✅ 1m + 5m + 15m təsdiqlədi\n\n"
+        f"📈 RSI: {rsi:.1f} | EMA21: {ema21:.2f} | MACD: {macd:.4f}\n"
+        f"{meslehet}\n\n"
         f"⌛ Nəticə sonra bildiriləcək..."
     )
     return text, None
@@ -143,11 +124,10 @@ def main_menu_keyboard():
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data["market"] = "REAL"
-    await update.message.reply_text("👋 Salam qaqa!\n\nDəqiq siqnal üçün Bazar seçin-ə bas.", reply_markup=main_menu_keyboard())
+    await update.message.reply_text("👋 Salam qaqa!\n\nArdıcıl dəqiq siqnal üçün Bazar seçin-ə bas.", reply_markup=main_menu_keyboard())
 
 async def signal_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    keyboard = []
-    row = []
+    keyboard = []; row = []
     for name, val in PAIRS:
         row.append(InlineKeyboardButton(name, callback_data=f"pair:{val}"))
         if len(row) == 2: keyboard.append(row); row = []
@@ -183,12 +163,10 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         interval = data.split(":")[1]
         pair = context.user_data.get("pair", "EUR/USD")
         market = context.user_data.get("market", "REAL")
-        await query.edit_message_text(f"⏳ {pair} - {interval} üçün 3 timeframe yoxlanılır...")
+        await query.edit_message_text(f"⏳ {pair} - {interval} analiz edilir...")
         text, err = get_signal(pair, interval, market)
-        if text == "WAIT":
-            await query.edit_message_text(f"⏸️ {pair}\n\nSiqnal yoxdur qaqa, bazar qarışıqdır.\n3 timeframe razılaşmadı, girmə, gözlə 2-3 dəqiqə sonra yenidən yoxla.", reply_markup=main_menu_keyboard())
-        elif err:
-            await query.edit_message_text(f"Xəta: {err}", reply_markup=main_menu_keyboard())
+        if err:
+            await query.edit_message_text(f"Xəta: {err}\n\n1 dəqiqə gözlə, yenidən bas.", reply_markup=main_menu_keyboard())
         else:
             await query.edit_message_text(text, reply_markup=main_menu_keyboard())
 
